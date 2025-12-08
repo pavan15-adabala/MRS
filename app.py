@@ -1,116 +1,17 @@
-import requests
-import os
+import requests 
 from dataclasses import dataclass, asdict
 from typing import List, Dict, Any, Optional
+import re
 
-# >>> ADDED: Flask imports
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 
-# ================== CONFIG ==================
+app = Flask(__name__)
+CORS(app)
 
-WATCHMODE_API_KEY = os.environ.get("WATCHMODE_API_KEY", "QA8wJblJ4iPwW32jOn4pWW0uKLYvOGW1S1eKFIEw")
-OMDB_API_KEY = os.environ.get("OMDB_API_KEY", "d2b1f22b")
-TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "d17c3dcdb19db2d371180492760ef3cb")
+TMDB_API_KEY = "d17c3dcdb19db2d371180492760ef3cb"
+WATCHMODE_API_KEY = "QA8wJblJ4iPwW32jOn4pWW0uKLYvOGW1S1eKFIEw"
 
-# Optional: overrides for specific demo movies/series (custom display)
-OVERRIDE_MOVIES: Dict[str, Dict[str, Any]] = {
-    # you can add overrides here if needed
-}
-
-# ================== WATCHMODE CLIENT ==================
-
-class WatchmodeClient:
-    """
-    Minimal Watchmode client.
-    Docs: https://api.watchmode.com/docs
-    """
-
-    BASE_URL = "https://api.watchmode.com/v1"
-
-    def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or WATCHMODE_API_KEY
-        if not self.api_key:
-            raise ValueError("WATCHMODE_API_KEY not set")
-
-    def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        url = f"{self.BASE_URL}{path}"
-        params = params or {}
-        params["apiKey"] = self.api_key
-        r = requests.get(url, params=params, timeout=20)
-        r.raise_for_status()
-        return r.json()
-
-    def list_titles(
-        self,
-        types: str = "movie,tv_series",
-        limit: int = 80,
-        page: int = 1,
-        sort_by: str = "popularity_desc",
-        regions: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        List high-rated titles.
-        - If regions is None, we don't send 'regions' param (global).
-        - types: "movie", "tv_series", or "movie,tv_series".
-        """
-        params: Dict[str, Any] = {
-            "types": types,
-            "sort_by": sort_by,
-            "page": page,
-            "limit": limit,
-        }
-        if regions:
-            params["regions"] = regions
-        return self._get("/list-titles/", params=params)
-
-    def get_title_sources(
-        self,
-        title_id: int,
-        regions: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
-        """
-        Get streaming sources.
-        - If regions is None, don't filter by region (all available sources).
-        """
-        params: Dict[str, Any] = {}
-        if regions:
-            params["regions"] = regions
-        data = self._get(f"/title/{title_id}/sources", params=params)
-        return data if isinstance(data, list) else data.get("sources", [])
-
-
-# ================== OMDb CLIENT ==================
-
-class OMDbClient:
-    """
-    Simple OMDb client.
-    Docs: https://www.omdbapi.com/
-    """
-
-    BASE_URL = "http://www.omdbapi.com/"
-
-    def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or OMDB_API_KEY
-        if not self.api_key:
-            raise ValueError("OMDB_API_KEY not set")
-
-    def get_by_imdb_id(self, imdb_id: str) -> Optional[Dict[str, Any]]:
-        params = {
-            "apikey": self.api_key,
-            "i": imdb_id,
-            "plot": "short",
-            "r": "json",
-        }
-        r = requests.get(self.BASE_URL, params=params, timeout=20)
-        r.raise_for_status()
-        data = r.json()
-        if data.get("Response") == "True":
-            return data
-        return None
-
-
-# ================== TMDB CLIENT (for posters) ==================
 
 class TMDBClient:
     BASE_URL = "https://api.themoviedb.org/3"
@@ -129,290 +30,129 @@ class TMDBClient:
         r.raise_for_status()
         return r.json()
 
-    def search(self, title: str, year: Optional[int], is_series: bool) -> Optional[str]:
-        """
-        Search TMDB by title (+ optional year) and return poster URL if found.
-        """
-        if not title:
-            return None
-
-        path = "/search/tv" if is_series else "/search/movie"
+    def discover(
+        self,
+        media_type: str = "movie",
+        sort_by: str = "popularity.desc",
+        language: str = "en-US",
+        with_genres: Optional[str] = None,
+        with_original_language: Optional[str] = None,
+        with_origin_country: Optional[str] = None,
+        vote_average_gte: Optional[float] = None,
+        vote_count_gte: Optional[int] = 50,
+        page: int = 1,
+    ) -> Dict[str, Any]:
+        path = "/discover/movie" if media_type == "movie" else "/discover/tv"
         params: Dict[str, Any] = {
-            "query": title,
+            "sort_by": sort_by,
+            "language": language,
+            "page": page,
             "include_adult": False,
+        }
+        if with_genres:
+            params["with_genres"] = with_genres
+        if with_original_language:
+            params["with_original_language"] = with_original_language
+        if with_origin_country:
+            params["with_origin_country"] = with_origin_country
+        if vote_average_gte is not None:
+            params["vote_average.gte"] = vote_average_gte
+        if vote_count_gte is not None:
+            params["vote_count.gte"] = vote_count_gte
+        return self._get(path, params=params)
+
+    def upcoming_movies(
+        self,
+        language: str = "en-US",
+        region: Optional[str] = None,
+        page: int = 1,
+    ) -> Dict[str, Any]:
+        path = "/movie/upcoming"
+        params: Dict[str, Any] = {
+            "language": language,
+            "page": page,
+        }
+        if region:
+            params["region"] = region
+        return self._get(path, params=params)
+
+    def popular_tv(
+        self,
+        language: str = "en-US",
+        page: int = 1,
+    ) -> Dict[str, Any]:
+        path = "/tv/popular"
+        params = {
+            "language": language,
+            "page": page,
+        }
+        return self._get(path, params=params)
+
+    def search_movie(self, query: str, language: str = "en-US") -> Dict[str, Any]:
+        path = "/search/movie"
+        params = {
+            "query": query,
+            "language": language,
+            "page": 1,
+            "include_adult": False,
+        }
+        return self._get(path, params=params)
+
+    def similar_movies(self, movie_id: int, language: str = "en-US") -> Dict[str, Any]:
+        path = f"/movie/{movie_id}/similar"
+        params = {
+            "language": language,
             "page": 1,
         }
-        if year:
-            params["first_air_date_year" if is_series else "year"] = year
+        return self._get(path, params=params)
 
+    def movie_external_ids(self, movie_id: int) -> Dict[str, Any]:
+        path = f"/movie/{movie_id}/external_ids"
+        return self._get(path)
+
+    def tv_external_ids(self, tv_id: int) -> Dict[str, Any]:
+        path = f"/tv/{tv_id}/external_ids"
+        return self._get(path)
+
+
+class WatchmodeClient:
+    BASE_URL = "https://api.watchmode.com/v1"
+
+    def __init__(self, api_key: Optional[str] = None):
+        self.api_key = api_key or WATCHMODE_API_KEY
+        if not self.api_key:
+            raise ValueError("WATCHMODE_API_KEY not set")
+
+    def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        url = f"{self.BASE_URL}{path}"
+        params = params or {}
+        params["apiKey"] = self.api_key
+        r = requests.get(url, params=params, timeout=15)
+        r.raise_for_status()
+        return r.json()
+
+    def search_by_imdb(self, imdb_id: str) -> Optional[int]:
         try:
-            data = self._get(path, params=params)
+            data = self._get("/search/", {
+                "search_field": "imdb_id",
+                "search_value": imdb_id,
+            })
         except Exception:
             return None
-
-        results = data.get("results", [])
+        results = data.get("title_results") or data.get("results") or []
         if not results:
             return None
+        return results[0].get("id")
 
-        poster_path = results[0].get("poster_path")
-        if not poster_path:
-            return None
-
-        return f"{self.IMAGE_BASE}{poster_path}"
-
-
-# ================== DATA CLASS ==================
-
-@dataclass
-class MovieResult:
-    title: str
-    year: Optional[int]
-    imdb_rating: float
-    platforms: List[str]
-    languages: List[str]
-    genres: List[str]
-    countries: List[str]   # country of origin (India, USA, etc.)
-    is_series: bool        # True = series, False = movie
-    poster_url: Optional[str] = None  # poster URL from TMDB
-
-    def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
-
-
-# ================== RECOMMENDER ==================
-
-class MovieRecommender:
-    """
-    Natural-language → genre + language + type (+ optional Indian flag)
-    Uses:
-      - Watchmode list_titles() to get movies+series (no default region)
-      - OMDb for IMDb rating + genres + languages + country
-      - Watchmode title_sources() for OTT platforms
-      - TMDB for posters (new)
-    """
-
-    # Query word → logical genre word (to match in OMDb Genre)
-    GENRE_KEYWORDS = {
-        "horror": "horror",
-        "scary": "horror",
-        "love": "romance",
-        "romantic": "romance",
-        "romance": "romance",
-        "comedy": "comedy",
-        "funny": "comedy",
-        "thriller": "thriller",
-        "action": "action",
-        "sci fi": "sci-fi",
-        "sci-fi": "sci-fi",
-        "drama": "drama",
-    }
-
-    # Query word → language name (as in OMDb Language)
-    LANGUAGE_KEYWORDS = {
-        "english": "english",
-        "eng": "english",
-        "hindi": "hindi",
-        "hindhi": "hindi",   # typo support
-        "telugu": "telugu",
-        "tamil": "tamil",
-        "malayalam": "malayalam",
-        "kannada": "kannada",
-        "korean": "korean",
-        "japanese": "japanese",
-    }
-
-    QUALITY_KEYWORDS = {
-        "best",
-        "top",
-        "highly rated",
-        "high rating",
-        "good rating",
-        "must watch",
-    }
-
-    INDIA_KEYWORDS = {
-        "indian",
-        "india",
-        "bollywood",
-        "tollywood",
-        "kollywood",
-    }
-
-    def __init__(
-        self,
-        watchmode_client: Optional[WatchmodeClient] = None,
-        omdb_client: Optional[OMDbClient] = None,
-        tmdb_client: Optional[TMDBClient] = None,
-    ):
-        self.watchmode = watchmode_client or WatchmodeClient()
-        self.omdb = omdb_client or OMDbClient()
-        self.tmdb = tmdb_client or TMDBClient()
-
-    # ---------- 1) PARSE QUERY TEXT ----------
-
-    def parse_query(self, text: str) -> Dict[str, Any]:
-        text_lower = text.lower()
-
-        # genre
-        wanted_genre: Optional[str] = None
-        for key, val in self.GENRE_KEYWORDS.items():
-            if key in text_lower:
-                wanted_genre = val
-                break
-
-        # language
-        wanted_language: Optional[str] = None
-        for key, val in self.LANGUAGE_KEYWORDS.items():
-            if key in text_lower:
-                wanted_language = val
-                break
-
-        # rating
-        min_imdb_rating: float = 0.0
-        if any(k in text_lower for k in self.QUALITY_KEYWORDS):
-            min_imdb_rating = 7.0
-
-        # Indian-only?
-        want_indian_only = any(k in text_lower for k in self.INDIA_KEYWORDS)
-
-        # type: movie / series / both
-        types = "movie,tv_series"
-        if "series" in text_lower or "web series" in text_lower or "tv show" in text_lower:
-            types = "tv_series,tv_miniseries"
-        elif "movie" in text_lower or "film" in text_lower:
-            types = "movie"
-
-        return {
-            "genre": wanted_genre,
-            "language": wanted_language,
-            "min_imdb_rating": min_imdb_rating,
-            "indian_only": want_indian_only,
-            "types": types,
-        }
-
-    # ---------- 2) MAIN RECOMMEND FUNCTION ----------
-
-    def recommend(
-        self,
-        query: str,
-        top_n: int = 10,
-        region_for_platforms: Optional[str] = None,
-    ) -> List[MovieResult]:
-        """
-        - Does NOT restrict by any country/region when selecting titles.
-        - If region_for_platforms is set (like "IN"), we filter OTT sources for that.
-          If None, we collect all available sources from Watchmode.
-        """
-        parsed = self.parse_query(query)
-        wanted_genre = parsed["genre"]
-        wanted_language = parsed["language"]
-        min_imdb_rating = parsed["min_imdb_rating"]
-        indian_only = parsed["indian_only"]
-        types = parsed["types"]
-
-        # 1) Get high-rated titles globally (no 'regions' parameter)
-        wm_data = self.watchmode.list_titles(
-            types=types,
-            limit=100,
-            page=1,
-            sort_by="popularity_desc",
-            regions=None,
-        )
-
-        wm_titles = wm_data.get("titles") or wm_data.get("results") or []
-        results: List[MovieResult] = []
-
-        for item in wm_titles:
-            wm_id = item.get("id")
-            wm_title = item.get("title") or ""
-            wm_year = item.get("year")
-            imdb_id = item.get("imdb_id")
-            wm_type = item.get("type")
-
-            if not wm_id or not imdb_id or not wm_title:
-                continue
-
-            # 2) OMDb enrichment
-            omdb_data = self.omdb.get_by_imdb_id(imdb_id)
-            if not omdb_data:
-                continue
-
-            title = omdb_data.get("Title") or wm_title
-            year_str = omdb_data.get("Year") or (str(wm_year) if wm_year else "")
-            try:
-                year = int(year_str) if year_str.isdigit() else wm_year
-            except Exception:
-                year = wm_year
-
-            imdb_rating_str = omdb_data.get("imdbRating", "0.0")
-            try:
-                imdb_rating = float(imdb_rating_str) if imdb_rating_str != "N/A" else 0.0
-            except Exception:
-                imdb_rating = 0.0
-
-            genre_str = omdb_data.get("Genre", "")
-            language_str = omdb_data.get("Language", "")
-            country_str = omdb_data.get("Country", "")
-
-            genres = [g.strip() for g in genre_str.split(",") if g.strip()]
-            languages = [l.strip() for l in language_str.split(",") if l.strip()]
-            countries = [c.strip() for c in country_str.split(",") if c.strip()]
-
-            # 3) Filters
-
-            if wanted_genre:
-                if not any(wanted_genre.lower() in g.lower() for g in genres):
-                    continue
-
-            if wanted_language:
-                if not any(wanted_language.lower() in l.lower() for l in languages):
-                    continue
-
-            if imdb_rating < min_imdb_rating:
-                continue
-
-            if indian_only:
-                if not any("india" in c.lower() for c in countries):
-                    continue
-
-            # 4) Platforms from Watchmode
-            sources_data = self.watchmode.get_title_sources(
-                wm_id,
-                regions=region_for_platforms,
-            )
-            platforms = self._extract_platform_names(sources_data)
-
-            movie = MovieResult(
-                title=title,
-                year=year,
-                imdb_rating=imdb_rating,
-                platforms=platforms,
-                languages=languages,
-                genres=genres,
-                countries=countries,
-                is_series=(wm_type != "movie"),
-            )
-
-            movie = self._apply_overrides(movie)
-
-            # poster from TMDB
-            try:
-                poster = self.tmdb.search(movie.title, movie.year, movie.is_series)
-            except Exception:
-                poster = None
-            movie.poster_url = poster
-
-            results.append(movie)
-
-            if len(results) >= top_n:
-                break
-
-        return results
-
-    # ---------- 3) HELPERS ----------
+    def get_sources(self, title_id: int, regions: Optional[str] = None) -> List[Dict[str, Any]]:
+        params: Dict[str, Any] = {}
+        if regions:
+            params["regions"] = regions
+        data = self._get(f"/title/{title_id}/sources", params=params)
+        return data if isinstance(data, list) else data.get("sources", [])
 
     @staticmethod
-    def _extract_platform_names(sources: List[Dict[str, Any]]) -> List[str]:
+    def extract_platform_names(sources: List[Dict[str, Any]]) -> List[str]:
         names = set()
         for s in sources:
             name = s.get("name") or s.get("source_name")
@@ -420,109 +160,380 @@ class MovieRecommender:
                 names.add(name)
         return sorted(names)
 
-    @staticmethod
-    def _apply_overrides(movie: MovieResult) -> MovieResult:
-        key = movie.title.lower().strip()
-        if key in OVERRIDE_MOVIES:
-            o = OVERRIDE_MOVIES[key]
-            movie.title = o.get("display_title", movie.title)
-            movie.year = o.get("year", movie.year)
-            movie.imdb_rating = o.get("imdb_rating", movie.imdb_rating)
-            movie.platforms = o.get("platforms", movie.platforms)
-        return movie
+
+@dataclass
+class MovieResult:
+    title: str
+    year: Optional[int]
+    rating: float
+    is_series: bool
+    poster_url: Optional[str]
+    overview: str
+    tmdb_id: int
+    original_language: Optional[str] = None
+    platforms: List[str] = None
+    imdb_id: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
 
 
-# ================== PRINT HELPER (for local testing) ==================
+class TMDBRecommender:
+    def __init__(
+        self,
+        tmdb_client: Optional[TMDBClient] = None,
+        watchmode_client: Optional[WatchmodeClient] = None,
+        platform_region: Optional[str] = "IN",
+    ):
+        self.tmdb = tmdb_client or TMDBClient()
+        self.watchmode = watchmode_client or WatchmodeClient()
+        self.platform_region = platform_region
+        self.GENRE_IDS = {
+            "horror": 27,
+            "romance": 10749,
+            "comedy": 35,
+            "thriller": 53,
+            "action": 28,
+            "drama": 18,
+            "animation": 16,
+        }
+        self.LANG_CODES = {
+            "english": "en",
+            "eng": "en",
+            "hindi": "hi",
+            "hindhi": "hi",
+            "telugu": "te",
+            "tamil": "ta",
+            "malayalam": "ml",
+            "malyalam": "ml",
+            "kannada": "kn",
+            "korean": "ko",
+            "japanese": "ja",
+        }
+        self.INDIA_KEYWORDS = {"indian", "bollywood", "tollywood", "kollywood"}
+        self.QUALITY_WORDS = {
+            "best", "top", "highly rated", "top rated", "must watch"
+        }
 
-def pretty_print_movies(movies: List[MovieResult]) -> None:
-    if not movies:
-        print("No movies found for this query.")
-        return
+    def _detect_language_code(self, text: str) -> Optional[str]:
+        t = text.lower()
+        for k, code in self.LANG_CODES.items():
+            if k in t:
+                return code
+        return None
 
-    for m in movies:
-        kind = "Series" if m.is_series else "Film"
-        name_line = f"name   : {m.title}"
-        if m.year:
-            name_line += f" ({m.year})"
-        print(name_line)
-        print(f"type   : {kind}")
-        print(f"rating : {m.imdb_rating}")
-        if m.platforms:
-            print("available in :", ", ".join(m.platforms))
-        else:
-            print("available in : N/A")
-        if m.poster_url:
-            print(f"poster : {m.poster_url}")
-        print("-" * 40)
+    def _detect_indian(self, text: str) -> bool:
+        t = text.lower()
+        return any(k in t for k in self.INDIA_KEYWORDS)
+
+    def _detect_genre_key(self, text: str) -> Optional[str]:
+        t = text.lower()
+        if "anime" in t or "animation" in t or "cartoon" in t:
+            return "animation"
+        if "rom-com" in t or "rom com" in t:
+            return "romance"
+        if "divine" in t or "devotional" in t or "mytholog" in t:
+            return "drama"
+        if "horror" in t or "scary" in t:
+            return "horror"
+        if "thriller" in t or "suspense" in t:
+            return "thriller"
+        if "comedy" in t or "funny" in t:
+            return "comedy"
+        if "action" in t:
+            return "action"
+        if "romance" in t or "romantic" in t or "love" in t:
+            return "romance"
+        if "drama" in t:
+            return "drama"
+        return None
+
+    def _is_series_request(self, text: str) -> bool:
+        t = text.lower()
+        return any(word in t for word in ["series", "web series", "tv show", "kdrama", "drama"])
+
+    def _is_upcoming_request(self, text: str) -> bool:
+        t = text.lower()
+        return "upcoming" in t or "coming soon" in t
+
+    def _is_popular_request(self, text: str) -> bool:
+        t = text.lower()
+        return "popular" in t or "trending" in t
+
+    def _is_quality_request(self, text: str) -> bool:
+        t = text.lower()
+        return any(word in t for word in self.QUALITY_WORDS)
+
+    def _extract_similar_title(self, text: str) -> Optional[str]:
+        t = text.lower()
+        m = re.search(r"(movies|films)\s+like\s+(.+)", t)
+        if m:
+            return m.group(2).strip()
+        m = re.search(r"like\s+(.+)", t)
+        if m:
+            return m.group(1).strip()
+        m = re.search(r"similar to\s+(.+)", t)
+        if m:
+            return m.group(1).strip()
+        return None
+
+    def recommend(self, query: str, top_n: int = 10) -> List[MovieResult]:
+        q = query.strip()
+        q_lower = q.lower()
+        similar_title = self._extract_similar_title(q_lower)
+        if similar_title:
+            return self._recommend_similar_movies(similar_title, top_n)
+        language_code = self._detect_language_code(q_lower)
+        genre_key = self._detect_genre_key(q_lower)
+        is_series = self._is_series_request(q_lower)
+        is_upcoming = self._is_upcoming_request(q_lower)
+        is_popular = self._is_popular_request(q_lower)
+        is_quality = self._is_quality_request(q_lower)
+        is_indian = self._detect_indian(q_lower)
+        if is_upcoming:
+            return self._recommend_upcoming_movies(
+                language_code=language_code,
+                genre_key=genre_key,
+                top_n=top_n,
+                is_indian=is_indian,
+            )
+        if is_popular and is_series:
+            return self._recommend_popular_series(
+                language_code=language_code,
+                genre_key=genre_key,
+                top_n=top_n,
+            )
+        return self._discover_general(
+            is_series=is_series,
+            language_code=language_code,
+            genre_key=genre_key,
+            is_quality=is_quality,
+            is_indian=is_indian,
+            top_n=top_n,
+        )
+
+    def _recommend_similar_movies(self, title: str, top_n: int) -> List[MovieResult]:
+        print(f"[INFO] Similar-movie mode for: {title}")
+        search_data = self.tmdb.search_movie(title)
+        results = search_data.get("results", [])
+        if not results:
+            print("[WARN] No base movie found on TMDB for similar search.")
+            return []
+        base = results[0]
+        base_id = base["id"]
+        sim_data = self.tmdb.similar_movies(base_id)
+        sim_results = sim_data.get("results", [])[:top_n]
+        return [self._tmdb_movie_to_result(r) for r in sim_results]
+
+    def _recommend_upcoming_movies(
+        self,
+        language_code: Optional[str],
+        genre_key: Optional[str],
+        top_n: int,
+        is_indian: bool,
+    ) -> List[MovieResult]:
+        print("[INFO] Upcoming-movies mode")
+        lang_for_call = "en-US"
+        region = None
+        orig_lang = None
+        if language_code:
+            orig_lang = language_code
+        if is_indian:
+            region = "IN"
+        data = self.tmdb.upcoming_movies(language=lang_for_call, region=region)
+        items = data.get("results", [])
+        genre_id = self.GENRE_IDS.get(genre_key) if genre_key else None
+        filtered = []
+        for r in items:
+            if orig_lang and r.get("original_language") != orig_lang:
+                continue
+            if genre_id and genre_id not in r.get("genre_ids", []):
+                continue
+            filtered.append(r)
+        if not filtered:
+            filtered = items
+        return [self._tmdb_movie_to_result(r) for r in filtered[:top_n]]
+
+    def _recommend_popular_series(
+        self,
+        language_code: Optional[str],
+        genre_key: Optional[str],
+        top_n: int,
+    ) -> List[MovieResult]:
+        print("[INFO] Popular-series mode")
+        lang_for_call = "en-US"
+        data = self.tmdb.popular_tv(language=lang_for_call)
+        items = data.get("results", [])
+        genre_id = self.GENRE_IDS.get(genre_key) if genre_key else None
+        filtered = []
+        for r in items:
+            if language_code and r.get("original_language") != language_code:
+                continue
+            if genre_id and genre_id not in r.get("genre_ids", []):
+                continue
+            filtered.append(r)
+        if not filtered:
+            filtered = items
+        return [self._tmdb_tv_to_result(r) for r in filtered[:top_n]]
+
+    def _discover_general(
+        self,
+        is_series: bool,
+        language_code: Optional[str],
+        genre_key: Optional[str],
+        is_quality: bool,
+        is_indian: bool,
+        top_n: int,
+    ) -> List[MovieResult]:
+        media_type = "tv" if is_series else "movie"
+        genre_id = self.GENRE_IDS.get(genre_key) if genre_key else None
+        sort_by = "vote_average.desc" if is_quality else "popularity.desc"
+        vote_avg = 7.0 if is_quality else None
+        vote_count = 100 if is_quality else 50
+        orig_lang = language_code
+        origin_country = "IN" if is_indian else None
+        data = self.tmdb.discover(
+            media_type=media_type,
+            sort_by=sort_by,
+            language="en-US",
+            with_genres=str(genre_id) if genre_id else None,
+            with_original_language=orig_lang,
+            with_origin_country=origin_country,
+            vote_average_gte=vote_avg,
+            vote_count_gte=vote_count,
+            page=1,
+        )
+        items = data.get("results", [])
+        results = (
+            [self._tmdb_tv_to_result(r) for r in items[:top_n]]
+            if is_series
+            else [self._tmdb_movie_to_result(r) for r in items[:top_n]]
+        )
+        if results:
+            return results
+        print("[INFO] No strict results. Relaxing filters...")
+        data2 = self.tmdb.discover(
+            media_type=media_type,
+            sort_by="popularity.desc",
+            language="en-US",
+            with_genres=str(genre_id) if genre_id else None,
+            with_original_language=orig_lang,
+            with_origin_country=origin_country,
+            vote_average_gte=None,
+            vote_count_gte=20,
+            page=1,
+        )
+        items2 = data2.get("results", [])
+        results2 = (
+            [self._tmdb_tv_to_result(r) for r in items2[:top_n]]
+            if is_series
+            else [self._tmdb_movie_to_result(r) for r in items2[:top_n]]
+        )
+        return results2
+
+    def _get_platforms_for_imdb(self, imdb_id: Optional[str]) -> (List[str], Optional[str]):
+        if not imdb_id:
+            return [], None
+        try:
+            title_id = self.watchmode.search_by_imdb(imdb_id)
+            if not title_id:
+                return [], imdb_id
+            sources = self.watchmode.get_sources(title_id, regions=self.platform_region)
+            platforms = self.watchmode.extract_platform_names(sources)
+            return platforms, imdb_id
+        except Exception:
+            return [], imdb_id
+
+    def _tmdb_movie_to_result(self, r: Dict[str, Any]) -> MovieResult:
+        title = r.get("title") or r.get("original_title") or "Unknown"
+        release_date = r.get("release_date") or ""
+        year = None
+        if release_date and len(release_date) >= 4:
+            try:
+                year = int(release_date[:4])
+            except Exception:
+                year = None
+        rating = float(r.get("vote_average") or 0.0)
+        poster_path = r.get("poster_path")
+        poster_url = f"{self.tmdb.IMAGE_BASE}{poster_path}" if poster_path else None
+        overview = r.get("overview") or ""
+        original_language = r.get("original_language")
+        imdb_id = None
+        try:
+            ext = self.tmdb.movie_external_ids(r["id"])
+            imdb_id = ext.get("imdb_id")
+        except Exception:
+            imdb_id = None
+        platforms, imdb_id = self._get_platforms_for_imdb(imdb_id)
+        return MovieResult(
+            title=title,
+            year=year,
+            rating=rating,
+            is_series=False,
+            poster_url=poster_url,
+            overview=overview,
+            tmdb_id=r.get("id"),
+            original_language=original_language,
+            platforms=platforms,
+            imdb_id=imdb_id,
+        )
+
+    def _tmdb_tv_to_result(self, r: Dict[str, Any]) -> MovieResult:
+        title = r.get("name") or r.get("original_name") or "Unknown"
+        first_air = r.get("first_air_date") or ""
+        year = None
+        if first_air and len(first_air) >= 4:
+            try:
+                year = int(first_air[:4])
+            except Exception:
+                year = None
+        rating = float(r.get("vote_average") or 0.0)
+        poster_path = r.get("poster_path")
+        poster_url = f"{self.tmdb.IMAGE_BASE}{poster_path}" if poster_path else None
+        overview = r.get("overview") or ""
+        original_language = r.get("original_language")
+        imdb_id = None
+        try:
+            ext = self.tmdb.tv_external_ids(r["id"])
+            imdb_id = ext.get("imdb_id")
+        except Exception:
+            imdb_id = None
+        platforms, imdb_id = self._get_platforms_for_imdb(imdb_id)
+        return MovieResult(
+            title=title,
+            year=year,
+            rating=rating,
+            is_series=True,
+            poster_url=poster_url,
+            overview=overview,
+            tmdb_id=r.get("id"),
+            original_language=original_language,
+            platforms=platforms,
+            imdb_id=imdb_id,
+        )
 
 
-# ================== FLASK API ==================
-
-app = Flask(__name__)
-CORS(app)
-
-# single global recommender for API
-recommender = MovieRecommender()
+recommender = TMDBRecommender()
 
 
 @app.route("/", methods=["GET"])
 def health():
-    return jsonify({
-        "status": "ok",
-        "message": "Movie recommender API running"
-    })
+    return jsonify({"status": "ok", "message": "TMDB + Watchmode movie recommender running"})
 
 
 @app.route("/recommend", methods=["POST"])
 def recommend_endpoint():
     data = request.get_json() or {}
-
     query = data.get("query", "").strip()
     if not query:
         return jsonify({"error": "query is required"}), 400
-
-    # optional top_n
     try:
         top_n = int(data.get("top_n", 10))
     except ValueError:
         top_n = 10
-
-    region_for_platforms = data.get("region_for_platforms")  # e.g. "IN"
-
-    movies = recommender.recommend(
-        query=query,
-        top_n=top_n,
-        region_for_platforms=region_for_platforms,
-    )
-
-    return jsonify({
-        "results": [m.to_dict() for m in movies]
-    })
+    movies = recommender.recommend(query=query, top_n=top_n)
+    return jsonify({"results": [m.to_dict() for m in movies]})
 
 
 if __name__ == "__main__":
-    # OMDb key test (already safe with try/except)
-    print("Testing OMDb API key...")
-    omdb = OMDbClient()
-    test_imdb_id = "tt0111161"  # The Shawshank Redemption
-
-    try:
-        movie_data = omdb.get_by_imdb_id(test_imdb_id)
-        if movie_data:
-            print(f"OMDb API key is valid. Test movie: {movie_data.get('Title')} ({movie_data.get('Year')})")
-        else:
-            print("OMDb API key might be invalid or there was an issue fetching data.")
-    except Exception as e:
-        print(f"Error testing OMDb API key: {e}")
-        print("Please ensure your OMDb API key is correct and active.")
-
-    # >>> ONLY CHANGE: wrap sample recommender test in try/except
-    print("\nSample recommender test:")
-    try:
-        sample_movies = recommender.recommend("i need best horror series in english", top_n=5)
-        pretty_print_movies(sample_movies)
-    except Exception as e:
-        print(f"Error running sample recommender test: {e}")
-
-    # run Flask server
     app.run(host="0.0.0.0", port=5000, debug=True)
